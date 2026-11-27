@@ -65,6 +65,14 @@ class BuildiumConfig(BaseSettings):
         ),
     )
 
+    confirm_writes: bool = Field(
+        default=True,
+        description=(
+            "True (default): the user is asked yes or no once before every create_*, update_* or delete_* tool "
+            "runs (get_* and list_* never ask). False turns the question off."
+        ),
+    )
+
     @field_validator("tool_access")
     @classmethod
     def _check_access(cls, value: str) -> str:

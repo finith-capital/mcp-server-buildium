@@ -7,6 +7,7 @@ from fastmcp import FastMCP
 
 from .buildium_client import BuildiumClient
 from .config import BuildiumConfig
+from .confirm import is_read, with_confirmation
 from .tools.applicants import register_applicant_tools
 from .tools.associations import register_association_tools
 from .tools.bank_accounts import register_bank_account_tools
@@ -79,6 +80,7 @@ class _FilteredMCP:
         self._mcp = mcp
         self._read_only = config.tool_access == "read"
         self._tags = config.allowed_tags()
+        self._confirm = config.confirm_writes
 
     def _allowed(self, name: str, description: str | None) -> bool:
         if self._read_only and not name.startswith(("get_", "list_")):
@@ -93,6 +95,11 @@ class _FilteredMCP:
         def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
             name = kwargs.get("name") or fn.__name__
             if not self._allowed(name, kwargs.get("description")):
+                return fn
+            if self._confirm and not is_read(name):
+                # create_*, update_*, delete_*: the user answers yes or no once before each call (confirm.py)
+                registered = with_confirmation(fn, name, kwargs.get("description") or fn.__doc__)
+                self._mcp.tool(*args, **kwargs)(registered)
                 return fn
             return self._mcp.tool(*args, **kwargs)(fn)  # type: ignore[no-any-return]
 

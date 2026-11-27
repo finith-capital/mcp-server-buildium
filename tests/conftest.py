@@ -21,6 +21,7 @@ def config(monkeypatch: pytest.MonkeyPatch) -> BuildiumConfig:
         _env_file=None,
         client_id="test-client-id",
         client_secret=TEST_SECRET,
+        confirm_writes=False,  # the yes/no question has its own tests (test_confirm.py)
     )
 
 

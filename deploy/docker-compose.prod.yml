@@ -22,9 +22,11 @@ services:
     # (the Buildium SANDBOX, see the Dockerfile) is used. Live is https://api.buildium.com (no /v1).
     environment:
       MCP_PORT: "8000"
-      # What the agents see (2026-11-19): reads only, property-management areas only.
-      # The server code has every Buildium operation (468 tools); these two settings choose the exposure.
-      BUILDIUM_TOOL_ACCESS: "read"
+      # What the agents see. 2026-11-26: reads AND writes (was "read" from 2026-11-19), property-management areas
+      # only (the area list keeps the tool list small for the local model; clear it for all 468 tools).
+      # Every create_*, update_* and delete_* call asks the user yes/no once first (BUILDIUM_CONFIRM_WRITES,
+      # default true, see src/mcp_server_buildium/confirm.py). The Buildium API key's own permissions still apply.
+      BUILDIUM_TOOL_ACCESS: "all"
       BUILDIUM_TOOL_TAGS: "Leases,Lease Transactions,Rental Properties,Rental Units,Rental Tenants,Rental Owners,Work Orders,Tasks,Resident Requests,Rental Owner Requests,To Do Requests,Listings,Vendors,Bills,General Ledger,Bank Accounts,Rental Appliances,Rental Meter Readings,Property Groups,Files"
     expose:
       - "8000"
