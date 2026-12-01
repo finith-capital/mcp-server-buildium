@@ -3,7 +3,7 @@
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_BASE_URL = "https://api.buildium.com"
@@ -36,11 +36,20 @@ class BuildiumConfig(BaseSettings):
             "Must use https, because every request carries the client secret."
         ),
     )
+    credential_source: str = Field(
+        default="env",
+        description=(
+            "'env' (default): the key comes from BUILDIUM_CLIENT_ID and BUILDIUM_CLIENT_SECRET. "
+            "'gateway': the server holds no key; each request carries one from the Finith MCP gateway "
+            "(see gateway_credentials.py). Use 'gateway' only where nothing but the gateway can reach the server."
+        ),
+    )
     client_id: str = Field(
-        ..., min_length=1, description="Buildium API client ID (x-buildium-client-id header)"
+        default="", description="Buildium API client ID (x-buildium-client-id header)"
     )
     client_secret: SecretStr = Field(
-        ..., description="Buildium API client secret (x-buildium-client-secret header)"
+        default=SecretStr(""),
+        description="Buildium API client secret (x-buildium-client-secret header)",
     )
     categories: str | None = Field(
         default=None,
@@ -107,12 +116,26 @@ class BuildiumConfig(BaseSettings):
             raise ValueError("base_url must not contain credentials, a query or a fragment")
         return value
 
-    @field_validator("client_secret")
+    @field_validator("credential_source")
     @classmethod
-    def _require_secret(cls, value: SecretStr) -> SecretStr:
-        if not value.get_secret_value():
-            raise ValueError("client_secret must not be empty")
+    def _check_source(cls, value: str) -> str:
+        value = (value or "env").strip().lower()
+        if value not in ("env", "gateway"):
+            raise ValueError("credential_source must be 'env' or 'gateway'")
         return value
+
+    @model_validator(mode="after")
+    def _require_key_in_env_mode(self) -> "BuildiumConfig":
+        if self.credential_source == "env":
+            if not self.client_id.strip():
+                raise ValueError("client_id must not be empty")
+            if not self.client_secret.get_secret_value():
+                raise ValueError("client_secret must not be empty")
+        return self
+
+    @property
+    def uses_gateway_credentials(self) -> bool:
+        return self.credential_source == "gateway"
 
     @classmethod
     def from_env(cls) -> "BuildiumConfig":

@@ -1,10 +1,12 @@
 """Buildium API client using the generated SDK."""
 
-from typing import Any
 import logging
+from collections.abc import Callable
 from types import TracebackType
+from typing import Any
 
 from .config import BuildiumConfig
+from .gateway_credentials import from_current_request
 from .sdk_imports import (
     ApiClient,
     ApplicantsApi,
@@ -32,6 +34,21 @@ from .sdk_imports import (
 logger = logging.getLogger(__name__)
 
 
+class _KeyedApiClient(ApiClient):
+    """The SDK's client, with the Buildium key headers added per request rather than once at start."""
+
+    def __init__(
+        self, configuration: Configuration, key_headers: Callable[[], dict[str, str]]
+    ) -> None:
+        super().__init__(configuration)
+        self._key_headers = key_headers
+
+    def param_serialize(self, *args: Any, **kwargs: Any) -> Any:
+        method, url, header_params, body, post_params = super().param_serialize(*args, **kwargs)
+        header_params = {**(header_params or {}), **self._key_headers()}
+        return method, url, header_params, body, post_params
+
+
 class BuildiumClient:
     """Buildium API client using the generated SDK with API key headers authentication."""
 
@@ -43,12 +60,9 @@ class BuildiumClient:
         """
         self.config = config or BuildiumConfig.from_env()
         self._sdk_config = self._build_sdk_config()
-        self._api_client = ApiClient(self._sdk_config)
-        # Buildium authenticates with API key headers, not OAuth.
-        self._api_client.set_default_header("x-buildium-client-id", self.config.client_id)
-        self._api_client.set_default_header(
-            "x-buildium-client-secret", self.config.client_secret.get_secret_value()
-        )
+        # Buildium authenticates with API key headers, not OAuth. They are added to each request,
+        # from the settings or (gateway mode) from the request itself.
+        self._api_client = _KeyedApiClient(self._sdk_config, self.key_headers)
         # Never log the default headers: they hold the client secret.
         logger.debug("Initialized Buildium client for %s", self._sdk_config.host)
 
@@ -96,26 +110,35 @@ class BuildiumClient:
         for key, value in (path_params or {}).items():
             url_path = url_path.replace("{" + key + "}", str(value))
         params = {k: v for k, v in (query or {}).items() if v is not None}
-        headers = {
-            "x-buildium-client-id": self.config.client_id,
-            "x-buildium-client-secret": self.config.client_secret.get_secret_value(),
-            "Accept": "application/json",
-        }
+        headers = {**self.key_headers(), "Accept": "application/json"}
         async with httpx.AsyncClient(base_url=self._sdk_config.host, timeout=60) as http:
             for attempt in range(3):
-                response = await http.request(method, url_path, params=params, json=body, headers=headers)
+                response = await http.request(
+                    method, url_path, params=params, json=body, headers=headers
+                )
                 if response.status_code != 429 or attempt == 2:
                     break
                 wait = min(float(response.headers.get("Retry-After", "2") or 2), 30.0)
                 await asyncio.sleep(wait)
         if response.status_code >= 400:
-            raise ValueError(f"Buildium {method} {path} failed: HTTP {response.status_code}: {response.text[:500]}")
+            raise ValueError(
+                f"Buildium {method} {path} failed: HTTP {response.status_code}: {response.text[:500]}"
+            )
         if not response.content:
             return {}
         data = response.json()
         if isinstance(data, list):
             return {"items": data, "count": len(data)}
         return data if isinstance(data, dict) else {"result": data}
+
+    def key_headers(self) -> dict[str, str]:
+        """The Buildium key headers for the request being handled now."""
+        if self.config.uses_gateway_credentials:
+            return from_current_request(self._sdk_config.host).headers()
+        return {
+            "x-buildium-client-id": self.config.client_id,
+            "x-buildium-client-secret": self.config.client_secret.get_secret_value(),
+        }
 
     def _build_sdk_config(self) -> Configuration:
         """Build the SDK configuration.
