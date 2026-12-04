@@ -16,6 +16,7 @@ from .tools.files import register_file_tools
 from .tools.leases import register_lease_tools
 from .tools.owners import register_owner_tools
 from .tools.rentals import register_rental_tools
+from .tools.reports import register_report_tools
 from .tools.tasks import register_task_tools
 from .tools.tenants import register_tenant_tools
 from .tools.units import register_unit_tools
@@ -36,6 +37,8 @@ CATEGORIES: dict[str, Callable[[FastMCP, BuildiumClient], None]] = {
     "bills": register_bill_tools,
     "files": register_file_tools,
     "bank_accounts": register_bank_account_tools,
+    # Facts worked out by code from one fresh read (2026-12-04): the agent words them, never recounts.
+    "reports": register_report_tools,
     # Every other Buildium API operation (generated from the published spec, 2026-11-19).
     "all_endpoints": register_generated_tools,
 }
