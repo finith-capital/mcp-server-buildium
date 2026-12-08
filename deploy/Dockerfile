@@ -1,4 +1,6 @@
 FROM python:3.12-slim
+# Pull in Debian security fixes released after the base image was built (the CI scan fails on them).
+RUN apt-get update && apt-get upgrade -y --no-install-recommends && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY . /app/mcp-server-buildium
 RUN pip install --no-cache-dir /app/mcp-server-buildium \
