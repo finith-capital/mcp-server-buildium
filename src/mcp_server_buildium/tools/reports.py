@@ -322,25 +322,150 @@ def build_open_requests(
     requests = sorted((row(t, "resident request") for t in resident_requests), key=order)
     todos = sorted((row(t, "to-do") for t in to_dos), key=order)
     every = requests + todos
+    totals = {
+        "open_work_orders": open_work_orders,
+        "open_resident_requests": len(requests),
+        "open_to_dos": len(todos),
+        "overdue": sum(1 for r in every if r["overdue"]),
+        "possible_safety": sum(1 for r in every if r["possible_safety"]),
+        "unassigned": sum(1 for r in every if not r["assigned_to"]),
+    }
+    local = now.astimezone(zone) if zone else now - timedelta(hours=5)
     return {
         "read_at": _now_et_label(),
         "source": "Buildium (live read in this call)",
-        "totals": {
-            "open_work_orders": open_work_orders,
-            "open_resident_requests": len(requests),
-            "open_to_dos": len(todos),
-            "overdue": sum(1 for r in every if r["overdue"]),
-            "possible_safety": sum(1 for r in every if r["possible_safety"]),
-            "unassigned": sum(1 for r in every if not r["assigned_to"]),
-        },
+        # Written by code (2026-12-08): the local model miscopied addresses and counts ("1444 Woodpath",
+        # "10 requests" for 12) and kept Buildium jargon, so the agent sends these texts word for word.
+        "answer": plain_answer(requests, todos, totals, local),
+        "report_section": report_section(requests, todos, totals),
+        "totals": totals,
         "resident_requests": requests,
         "to_dos": todos,
         "definitions": REQUEST_DEFINITIONS,
         "how_to_answer": (
-            "Use these totals and lines as they are. Zero work orders does not mean nothing needs fixing: "
-            "list the open resident requests. Never write tenant names into a note."
+            "Reply with the `answer` text exactly as written, nothing added or removed. In the morning report, "
+            "copy `report_section` exactly under its heading. Never write tenant names."
         ),
     }
+
+
+MONTH_NAMES = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _short(iso: str | None) -> str:
+    """'2026-12-07' -> 'Dec 7'."""
+    d = _day(iso)
+    return f"{MONTH_NAMES[d.month - 1]} {d.day}" if d else "no date"
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}" if n == 1 else f"{n} {word}s"
+
+
+def _home(r: dict[str, Any]) -> str:
+    """'3831 Iowa Avenue, St. Louis, MO' + unit '2' -> '3831 Iowa Avenue #2'."""
+    street = str(r.get("property") or "home not linked in Buildium").split(",")[0].strip()
+    return f"{street} #{r['unit']}" if r.get("unit") else street
+
+
+def _by_home(requests: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for r in requests:
+        groups.setdefault(_home(r), []).append(r)
+    return list(groups.items())
+
+
+def _owners(rows: list[dict[str, Any]]) -> str:
+    names = sorted({r["assigned_to"] for r in rows if r.get("assigned_to")})
+    return f"assigned to {', '.join(names)}" if names else "not assigned yet"
+
+
+def plain_answer(
+    requests: list[dict[str, Any]],
+    todos: list[dict[str, Any]],
+    totals: dict[str, int],
+    local: datetime,
+) -> str:
+    """The whole reply for a person on a phone: answer first, urgent next, one bullet per home or to-do,
+    plain words and dates, source last. No tenant names (they are never put in the rows used here)."""
+    late = [t for t in todos if t["overdue"]]
+    other = [t for t in todos if not t["overdue"]]
+    n_req = len(requests)
+    parts = []
+    if late:
+        parts.append(f"{_plural(len(late), 'to-do')} {'is' if len(late) == 1 else 'are'} past due")
+    if n_req:
+        parts.append(
+            f"{_plural(n_req, 'repair request')} from tenants {'is' if n_req == 1 else 'are'} waiting"
+        )
+    if parts:
+        first = "Yes: " + " and ".join(parts) + "."
+        if n_req and all(not r["assigned_to"] for r in requests):
+            first += " None of the repair requests is assigned to anyone yet."
+    else:
+        first = "Nothing is due: no repair requests from tenants and no past-due to-dos."
+    lines = [first]
+
+    safety = [r for r in requests if r["possible_safety"]]
+    if safety:
+        lines += ["", "⚠️ **Needs attention first**"]
+        lines += [
+            f"• {_home(r)}: {r['title']} (possible safety issue), reported {_short(r['created'])}"
+            for r in safety
+        ]
+    if late:
+        lines += ["", "**To-dos past due**"]
+        lines += [
+            f"• {t['title']}: due {_short(t['due'])} ({t['assigned_to'] or 'no owner'})"
+            for t in late
+        ]
+    if requests:
+        lines += ["", "**Repair requests from tenants**"]
+        for home, rows in _by_home(requests):
+            since = _short(min(r["created"] or "9999-12-31" for r in rows))
+            titles = ", ".join(r["title"] for r in rows)
+            lines.append(f"• {home} ({len(rows)}, since {since}, {_owners(rows)}): {titles}")
+    if other:
+        lines += ["", "**Other open to-dos**"]
+        for t in other:
+            when = f"due {_short(t['due'])}" if t["due"] else "no due date"
+            lines.append(f"• {t['title']}: {when} ({t['assigned_to'] or 'no owner'})")
+    wo = totals["open_work_orders"]
+    lines.append("")
+    if wo:
+        lines.append(
+            f"{_plural(wo, 'repair order')} {'is' if wo == 1 else 'are'} open with vendors."
+        )
+    elif requests:
+        lines.append("No repair order has been created yet.")
+    hour = (local.hour % 12) or 12
+    lines.append(f"(Buildium, {hour}:{local.minute:02d} {'AM' if local.hour < 12 else 'PM'} ET)")
+    return "\n".join(lines)
+
+
+def report_section(
+    requests: list[dict[str, Any]], todos: list[dict[str, Any]], totals: dict[str, int]
+) -> str:
+    """The lines under '## Repair requests and to-dos' in the Real Estate morning report (the brief copies them)."""
+    lines = [
+        f"{_plural(len(requests), 'open repair request')} from tenants, {_plural(len(todos), 'to-do')} "
+        f"({totals['overdue']} past due), {_plural(totals['open_work_orders'], 'repair order')}"
+    ]
+    for home, rows in _by_home(requests):
+        since = _short(min(r["created"] or "9999-12-31" for r in rows))
+        titles = ", ".join(
+            r["title"] + (" (possible safety issue)" if r["possible_safety"] else "") for r in rows
+        )
+        lines.append(
+            f"- {home}: {_plural(len(rows), 'request')} since {since}, {_owners(rows)}: {titles}"
+        )
+    for t in todos:
+        if t["due"]:
+            when = f"due {_short(t['due'])}" + (" (past due)" if t["overdue"] else "")
+        else:
+            when = f"open since {_short(t['created'])}"
+        lines.append(f"- {t['title']}: {when}, {t['assigned_to'] or 'no owner'}")
+    return "\n".join(lines)
 
 
 def _ny() -> Any:
