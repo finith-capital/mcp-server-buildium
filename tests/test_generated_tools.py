@@ -55,7 +55,7 @@ def test_server_registers_all_tools(monkeypatch):
     tools = asyncio.run(mcp.list_tools())
     names = {t.name for t in tools}
     assert {m["tool"] for m in MANIFEST} <= names
-    assert len(names) == 82 + GENERATED_TOOL_COUNT  # 81 hand-written + 1 report tool
+    assert len(names) == 83 + GENERATED_TOOL_COUNT  # 81 hand-written + 2 report tools
 
 
 def test_raw_request_builds_the_call(monkeypatch):

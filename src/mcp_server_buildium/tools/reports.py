@@ -6,6 +6,7 @@ tool reads everything it needs in one call and returns finished numbers, so the 
 Read-only: the name starts with ``get_``, and it only sends GET requests.
 """
 
+import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -205,6 +206,152 @@ def build_unit_status(
     }
 
 
+OPEN_TASK = ["New", "InProgress"]  # what Buildium's Tasks page shows under "New, In progress"
+
+# Words that may mean a safety or security problem. A match only flags the task "possible safety" so a person
+# looks first; it never decides anything. Plain "door" or "light" is too common to flag on its own.
+SAFETY_WORDS = re.compile(
+    r"\b(unlock\w*|lock(?:s|ed)?|no glass|broken (?:glass|window)|glass|break[- ]?in|intruder|security|"
+    r"anyone can|gas|smell(?:s)? gas|smoke|fire|carbon monoxide|co detector|sparks?|sparking|exposed wires?|"
+    r"electric(?:al)? shock|shock|flood\w*|sewage|no heat|ceiling (?:collapse|falling)|mold)\b",
+    re.IGNORECASE,
+)
+
+REQUEST_DEFINITIONS = [
+    "open: Buildium task status New or In progress (the Tasks page filter 'New, In progress')",
+    "resident request: a request a tenant entered in the Resident Center; not a work order until someone creates one",
+    "to-do: a task the team created for itself",
+    "overdue: the task has a due date before today",
+    "age: whole days since Buildium created the task",
+    "possible safety: a resident request whose title or description contains a safety word (lock, glass, gas, "
+    "smoke, fire, flood ...); a person must look, code does not judge",
+]
+
+
+def _when(value: Any) -> datetime | None:
+    if not value:
+        return None
+    try:
+        got = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return got if got.tzinfo else got.replace(tzinfo=UTC)
+
+
+def _person(user: dict[str, Any] | None) -> str | None:
+    if not user:
+        return None
+    name = " ".join(str(user.get(k) or "").strip() for k in ("FirstName", "LastName")).strip()
+    return name or None
+
+
+def _short_title(title: str, line1: str, unit: str) -> str:
+    """Buildium titles resident requests "<what> at <address> - <unit>"; the address is shown on its own."""
+    for tail in (f" at {line1} - {unit}", f" at {line1}"):
+        if line1 and title.endswith(tail):
+            return title[: -len(tail)].strip() or title
+    return title
+
+
+def build_open_requests(
+    resident_requests: list[dict[str, Any]],
+    to_dos: list[dict[str, Any]],
+    open_work_orders: int,
+    properties: list[dict[str, Any]],
+    units: list[dict[str, Any]],
+    users: list[dict[str, Any]],
+    now: datetime,
+    with_names: bool = False,
+) -> dict[str, Any]:
+    """Open resident requests and to-dos, by unit. Pure function: Buildium JSON in, report out (tested offline).
+
+    Tenant names are left out unless ``with_names`` is true (only the morning brief's own token asks for them,
+    and it keeps them out of every saved note).
+    """
+    zone = _ny()
+    today = now.astimezone(zone).date() if zone else (now - timedelta(hours=5)).date()
+    props = {p.get("Id"): p for p in properties}
+    unit_no = {u.get("Id"): str(u.get("UnitNumber") or "") for u in units}
+    staff = {u.get("Id"): _person(u) for u in users}
+
+    def row(task: dict[str, Any], kind: str) -> dict[str, Any]:
+        prop = props.get((task.get("Property") or {}).get("Id"), {})
+        line1 = str((prop.get("Address") or {}).get("AddressLine1") or "")
+        unit = unit_no.get(task.get("UnitId"), "")
+        created = _when(task.get("CreatedDateTime"))
+        due = _day(task.get("DueDate"))
+        text = f"{task.get('Title') or ''} {task.get('Description') or ''}"
+        # Only tenants' requests are screened: the team's own to-dos ("Miami Fire final inspection") are not alarms.
+        words = (
+            sorted({m.group(0).lower() for m in SAFETY_WORDS.finditer(text)})
+            if kind == "resident request"
+            else []
+        )
+        out: dict[str, Any] = {
+            "id": task.get("Id"),
+            "kind": kind,
+            "title": _short_title(str(task.get("Title") or "").strip(), line1, unit),
+            "property": _address(prop) if prop else None,
+            "unit": unit or None,
+            "category": (task.get("Category") or {}).get("Name"),
+            "status": task.get("TaskStatus"),
+            "priority": task.get("Priority"),
+            "created": created.date().isoformat() if created else None,
+            "age_days": (now - created).days if created else None,
+            "due": due.isoformat() if due else None,
+            "overdue": bool(due and due < today),
+            "assigned_to": staff.get(task.get("AssignedToUserId")),
+            "possible_safety": bool(words),
+        }
+        if words:
+            out["safety_words"] = words
+        if with_names and kind == "resident request":
+            out["requested_by"] = _person(task.get("RequestedByUserEntity"))
+        return out
+
+    def order(r: dict[str, Any]) -> tuple[Any, ...]:
+        return (
+            not r["possible_safety"],
+            not r["overdue"],
+            r["property"] or "",
+            r["unit"] or "",
+            -(r["age_days"] or 0),
+            r["id"] or 0,
+        )
+
+    requests = sorted((row(t, "resident request") for t in resident_requests), key=order)
+    todos = sorted((row(t, "to-do") for t in to_dos), key=order)
+    every = requests + todos
+    return {
+        "read_at": _now_et_label(),
+        "source": "Buildium (live read in this call)",
+        "totals": {
+            "open_work_orders": open_work_orders,
+            "open_resident_requests": len(requests),
+            "open_to_dos": len(todos),
+            "overdue": sum(1 for r in every if r["overdue"]),
+            "possible_safety": sum(1 for r in every if r["possible_safety"]),
+            "unassigned": sum(1 for r in every if not r["assigned_to"]),
+        },
+        "resident_requests": requests,
+        "to_dos": todos,
+        "definitions": REQUEST_DEFINITIONS,
+        "how_to_answer": (
+            "Use these totals and lines as they are. Zero work orders does not mean nothing needs fixing: "
+            "list the open resident requests. Never write tenant names into a note."
+        ),
+    }
+
+
+def _ny() -> Any:
+    try:
+        from zoneinfo import ZoneInfo
+
+        return ZoneInfo("America/New_York")
+    except Exception:
+        return None
+
+
 async def _all(
     client: BuildiumClient, path: str, query: dict[str, Any] | None = None
 ) -> list[dict[str, Any]]:
@@ -244,3 +391,35 @@ def register_report_tools(mcp: FastMCP, client: BuildiumClient) -> None:
         leases += await _all(client, "/v1/leases", {"leasestatuses": ["Past"]})  # for days vacant
         balances = await _all(client, "/v1/leases/outstandingbalances")
         return build_unit_status(properties, units, leases, balances, today, property, status)
+
+    @mcp.tool()
+    async def get_open_requests_report(with_names: bool = False) -> dict[str, Any]:
+        """Open resident requests and to-dos (Buildium Tasks, status New or In progress), from a fresh read.
+
+        Use this for any question about repairs, maintenance, what tenants asked for, open tasks or to-dos.
+        Zero work orders does NOT mean nothing needs fixing: resident requests are separate from work orders.
+        One call; the totals are already added up. Lines put possible safety items first, then overdue ones.
+
+        Args:
+            with_names: include the requesting tenant's name on resident requests. Default false. Never write
+                names into a note.
+        """
+        properties = await _all(client, "/v1/rentals")
+        units = await _all(client, "/v1/rentals/units")
+        requests = await _all(client, "/v1/tasks/residentrequests", {"statuses": OPEN_TASK})
+        to_dos = await _all(client, "/v1/tasks/todorequests", {"statuses": OPEN_TASK})
+        work_orders = await _all(client, "/v1/workorders", {"statuses": OPEN_TASK})
+        try:
+            users = await _all(client, "/v1/users")  # staff, for "assigned to"; optional
+        except Exception:
+            users = []
+        return build_open_requests(
+            requests,
+            to_dos,
+            len(work_orders),
+            properties,
+            units,
+            users,
+            datetime.now(UTC),
+            with_names,
+        )
