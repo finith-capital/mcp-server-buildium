@@ -246,7 +246,8 @@ async def test_all_tools_registered(config: BuildiumConfig) -> None:
         tools = await mcp.list_tools()
     from mcp_server_buildium.tools.generated import GENERATED_TOOL_COUNT
 
-    assert len(tools) == 82 + GENERATED_TOOL_COUNT  # 81 hand-written + 1 report tool + one per other Buildium operation
+    # 81 hand-written + 2 report tools + one per other Buildium operation
+    assert len(tools) == 83 + GENERATED_TOOL_COUNT
     read = {name for name, *_ in READ_TOOLS}
     assert read <= {tool.name for tool in tools}
 
