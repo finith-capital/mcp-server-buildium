@@ -222,3 +222,14 @@ def test_nothing_due_answer():
         == "Nothing is due: no repair requests from tenants and no past-due to-dos."
     )
     assert "repair order" not in out["answer"]
+
+
+def test_answer_only_and_report_only_return_just_the_text():
+    mcp, client = FakeMCP(), FakeClient()
+    register_report_tools(mcp, client)
+    only = asyncio.run(mcp.tools["get_open_requests_report"](answer_only=True))
+    assert set(only) == {"answer", "how_to_answer"}
+    assert only["answer"].startswith("Yes: 1 to-do is past due and 3 repair requests")
+    section = asyncio.run(mcp.tools["get_open_requests_report"](report_only=True))
+    assert set(section) == {"report_section", "how_to_answer"}
+    assert "Jane" not in str(only) + str(section)
