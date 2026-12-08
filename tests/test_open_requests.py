@@ -172,3 +172,53 @@ def test_tool_reads_open_tasks_with_get_only():
     for path in ("/v1/tasks/residentrequests", "/v1/tasks/todorequests", "/v1/workorders"):
         assert asked[path] == ("New", "InProgress")
     assert "Jane" not in str(out)
+
+
+def test_plain_answer_is_written_by_code_exactly():
+    out = report(with_names=True)
+    assert out["answer"] == "\n".join(
+        [
+            "Yes: 1 to-do is past due and 3 repair requests from tenants are waiting. "
+            "None of the repair requests is assigned to anyone yet.",
+            "",
+            "⚠️ **Needs attention first**",
+            "• 200 Elm Avenue #2: Basement door (possible safety issue), reported Dec 7",
+            "",
+            "**To-dos past due**",
+            "• City of Miami Fire final inspection: due Nov 30 (Sam Staff)",
+            "",
+            "**Repair requests from tenants**",
+            "• 200 Elm Avenue #2 (2, since Dec 7, not assigned yet): Basement door, Ceiling fan and light",
+            "• 100 Oak Street #1 (1, since Dec 7, not assigned yet): Garage door",
+            "",
+            "**Other open to-dos**",
+            "• Sheriff lockout date: no due date (no owner)",
+            "",
+            "No repair order has been created yet.",
+            "(Buildium, 10:00 AM ET)",
+        ]
+    )
+    for word in ("Jane", "Doe", "unassigned", "work order", "resident request", "overdue", "|"):
+        assert word not in out["answer"]
+
+
+def test_report_section_for_the_morning_report():
+    assert report()["report_section"] == "\n".join(
+        [
+            "3 open repair requests from tenants, 2 to-dos (1 past due), 0 repair orders",
+            "- 200 Elm Avenue #2: 2 requests since Dec 7, not assigned yet: "
+            "Basement door (possible safety issue), Ceiling fan and light",
+            "- 100 Oak Street #1: 1 request since Dec 7, not assigned yet: Garage door",
+            "- City of Miami Fire final inspection: due Nov 30 (past due), Sam Staff",
+            "- Sheriff lockout date: open since Nov 30, no owner",
+        ]
+    )
+
+
+def test_nothing_due_answer():
+    out = build_open_requests([], [], 0, PROPS, UNITS, USERS, NOW)
+    assert (
+        out["answer"].splitlines()[0]
+        == "Nothing is due: no repair requests from tenants and no past-due to-dos."
+    )
+    assert "repair order" not in out["answer"]
