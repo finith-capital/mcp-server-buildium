@@ -1,0 +1,74 @@
+name: image
+
+# On every push to main: unit tests, then build, scan and push finith-mcp-buildium:<commit> to Finith's ECR.
+# Deploying it is a separate click: deploy.yml. Signs in to AWS with GitHub OIDC (no stored keys).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_VERSION: "0.11.32"
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: ${{ env.UV_VERSION }}
+          python-version: "3.12"
+      - run: uv sync --locked --extra dev
+      - run: uv run pytest --ignore=tests/test_integration.py
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # GitHub OIDC sign-in to AWS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          echo "TAG=${GITHUB_SHA::7}" >> "$GITHUB_ENV"
+          docker build -f deploy/Dockerfile -t "finith-mcp-buildium:${GITHUB_SHA::7}" .
+      - name: Scan image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: finith-mcp-buildium:${{ env.TAG }}
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+      - id: ecr
+        uses: aws-actions/amazon-ecr-login@7290e214a610b32bc0eef81748948b6d466a8783  # v2.2.0
+      - name: Push finith-mcp-buildium:<commit>
+        env:
+          REGISTRY: ${{ steps.ecr.outputs.registry }}
+        run: |
+          TAG="${GITHUB_SHA::7}"
+          if aws ecr describe-images --repository-name finith-mcp-buildium --image-ids "imageTag=$TAG" >/dev/null 2>&1; then
+            echo "finith-mcp-buildium:$TAG already in ECR"; exit 0
+          fi
+          docker tag "finith-mcp-buildium:$TAG" "$REGISTRY/finith-mcp-buildium:$TAG"
+          docker push "$REGISTRY/finith-mcp-buildium:$TAG"
+          echo "### Pushed \`finith-mcp-buildium:$TAG\`; deploy with: \`gh workflow run deploy.yml -R $GITHUB_REPOSITORY\`" >> "$GITHUB_STEP_SUMMARY"
