@@ -1,0 +1,40 @@
+name: deploy
+
+# One click (Actions -> deploy -> Run workflow) or `gh workflow run deploy.yml [-f tag=<commit>]`.
+# Points the platform at an image the image job already pushed and restarts only this service
+# rolls back if it does not come up. Runs from main only.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Image tag (a commit id). Empty: the latest commit on main."
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+  id-token: write # GitHub OIDC sign-in to AWS; no stored keys
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-2
+      - name: Deploy
+        env:
+          SERVICE: buildium
+          ECR_REPO: finith-mcp-buildium
+          TAG_PARAM: /finith-mcp/buildium-image-tag
+          ASG: ${{ vars.FINITH_MCP_ASG }}
+          TAG: ${{ inputs.tag }}
+        run: bash .github/scripts/deploy-service.sh
