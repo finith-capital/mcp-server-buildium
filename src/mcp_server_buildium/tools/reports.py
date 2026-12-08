@@ -518,7 +518,9 @@ def register_report_tools(mcp: FastMCP, client: BuildiumClient) -> None:
         return build_unit_status(properties, units, leases, balances, today, property, status)
 
     @mcp.tool()
-    async def get_open_requests_report(with_names: bool = False) -> dict[str, Any]:
+    async def get_open_requests_report(
+        with_names: bool = False, answer_only: bool = False, report_only: bool = False
+    ) -> dict[str, Any]:
         """Open resident requests and to-dos (Buildium Tasks, status New or In progress), from a fresh read.
 
         Use this for any question about repairs, maintenance, what tenants asked for, open tasks or to-dos.
@@ -528,6 +530,8 @@ def register_report_tools(mcp: FastMCP, client: BuildiumClient) -> None:
         Args:
             with_names: include the requesting tenant's name on resident requests. Default false. Never write
                 names into a note.
+            answer_only: return only the finished reply text for a person (`answer`). Send it exactly as written.
+            report_only: return only the morning-report lines (`report_section`). Copy them exactly.
         """
         properties = await _all(client, "/v1/rentals")
         units = await _all(client, "/v1/rentals/units")
@@ -538,7 +542,7 @@ def register_report_tools(mcp: FastMCP, client: BuildiumClient) -> None:
             users = await _all(client, "/v1/users")  # staff, for "assigned to"; optional
         except Exception:
             users = []
-        return build_open_requests(
+        report = build_open_requests(
             requests,
             to_dos,
             len(work_orders),
@@ -548,3 +552,15 @@ def register_report_tools(mcp: FastMCP, client: BuildiumClient) -> None:
             datetime.now(UTC),
             with_names,
         )
+        # Only the finished text (2026-12-08): given the rows as well, the agent rewrote the text itself.
+        if answer_only:
+            return {
+                "answer": report["answer"],
+                "how_to_answer": "Send `answer` exactly as written. Add nothing.",
+            }
+        if report_only:
+            return {
+                "report_section": report["report_section"],
+                "how_to_answer": "Copy `report_section` exactly under its heading. Add nothing.",
+            }
+        return report
